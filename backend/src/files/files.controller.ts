@@ -31,6 +31,9 @@ const maxSizeMb = Number(process.env.MAX_FILE_SIZE_MB) || 50;
 // Uploaded files are deleted this many hours after upload (default 24h).
 const fileTtlHours = Number(process.env.FILE_TTL_HOURS) || 24;
 const fileTtlMs = fileTtlHours * 60 * 60 * 1000;
+// Per-IP uploads allowed per minute. Multi-file uploads send one request per
+// file, so this must be >= the frontend's MAX_FILES_PER_BATCH.
+const uploadRateLimit = Number(process.env.UPLOAD_RATE_LIMIT) || 30;
 const CLEANUP_INTERVAL_MS = 15 * 60 * 1000;
 
 // Extensions we refuse to serve/execute-adjacent content for. This isn't a
@@ -88,8 +91,9 @@ export class FilesController implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  // Upload rate limit: 5 uploads per minute per IP (global limit is 120/min).
-  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  // Upload rate limit: UPLOAD_RATE_LIMIT uploads per minute per IP (default 30;
+  // global limit is 120/min).
+  @Throttle({ default: { limit: uploadRateLimit, ttl: 60_000 } })
   @Post('upload')
   @UseInterceptors(
     FileInterceptor('file', {

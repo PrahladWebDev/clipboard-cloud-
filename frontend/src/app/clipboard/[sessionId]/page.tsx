@@ -372,9 +372,10 @@ export default function ClipboardSessionPage() {
               fileUrl: f.fileUrl,
               mimeType: f.mimeType,
               encrypted: f.encrypted,
-              description,
+              // in a multi-file batch, only the first file carries the description
+              description: f.index === 0 ? description : '',
             });
-            if (result.ok) setDescription('');
+            if (result.ok && f.index === 0) setDescription('');
             return result;
           }}
         />
