@@ -50,15 +50,16 @@ export class NearbyGateway implements OnGatewayDisconnect {
     const free = inRoom.filter((p) => !p.sessionId);
 
     // Count each physical browser once, however many tabs it has open.
-    const sessionDevices = new Map<string, Set<string>>();
+    const sessionDevices = new Map<string, Map<string, string>>(); // sessionId -> deviceId -> label
     inRoom.forEach((p) => {
       if (!p.sessionId) return;
-      if (!sessionDevices.has(p.sessionId)) sessionDevices.set(p.sessionId, new Set());
-      sessionDevices.get(p.sessionId).add(p.deviceId);
+      if (!sessionDevices.has(p.sessionId)) sessionDevices.set(p.sessionId, new Map());
+      sessionDevices.get(p.sessionId).set(p.deviceId, p.label);
     });
-    const sessions = Array.from(sessionDevices, ([sessionId, ids]) => ({
+    const sessions = Array.from(sessionDevices, ([sessionId, devs]) => ({
       sessionId,
-      count: ids.size,
+      count: devs.size,
+      names: Array.from(devs.values()),
     }));
 
     // One card per deviceId (latest tab represents it).

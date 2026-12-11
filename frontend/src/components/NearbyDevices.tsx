@@ -14,7 +14,7 @@ interface Peer {
 export default function NearbyDevices() {
   const router = useRouter();
   const [peers, setPeers] = useState<Peer[]>([]);
-  const [sessions, setSessions] = useState<{ sessionId: string; count: number }[]>([]);
+  const [sessions, setSessions] = useState<{ sessionId: string; count: number; names: string[] }[]>([]);
   const [waiting, setWaiting] = useState<string | null>(null); // 'all' or socketId
   const [incoming, setIncoming] = useState<{ requestId: string; fromLabel: string }[]>([]);
   const [msg, setMsg] = useState('');
@@ -27,7 +27,7 @@ export default function NearbyDevices() {
         label: detectDeviceLabel(),
       });
 
-    const onList = (l: { devices: Peer[]; sessions: { sessionId: string; count: number }[] }) => {
+    const onList = (l: { devices: Peer[]; sessions: { sessionId: string; count: number; names: string[] }[] }) => {
       setPeers(l.devices);
       setSessions(l.sessions);
     };
@@ -116,7 +116,11 @@ export default function NearbyDevices() {
 
       {sessions.map((x) => (
         <div key={x.sessionId} className="card" style={{ marginBottom: 12, display: 'flex', gap: 12, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
-          <span>Active session · <b>{x.count}</b> device{x.count > 1 ? 's' : ''}</span>
+          <span>
+            Active session · <b>{x.count}</b> device{x.count > 1 ? 's' : ''}
+            <br />
+            <small style={{ color: 'var(--text-dim)' }}>{x.names.join(', ')}</small>
+          </span>
           <button className="btn" disabled={waiting !== null} onClick={() => joinSession(x.sessionId)}>
             {waiting === x.sessionId ? (<><Loader2 size={16} className="lp-spin" /> Waiting…</>) : 'Join'}
           </button>
