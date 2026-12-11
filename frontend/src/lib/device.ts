@@ -26,10 +26,19 @@ export function getOrCreateDeviceId(): string {
 export function detectDeviceLabel(): string {
   if (typeof navigator === 'undefined') return 'Device';
   const ua = navigator.userAgent;
-  if (/android/i.test(ua)) return 'Android';
-  if (/iphone|ipad|ipod/i.test(ua)) return 'iOS';
-  if (/mac/i.test(ua)) return 'Mac';
-  if (/win/i.test(ua)) return 'Windows';
-  if (/linux/i.test(ua)) return 'Linux';
-  return 'Device';
+  let os = 'Device';
+  if (/android/i.test(ua)) os = 'Android';
+  else if (/iphone|ipad|ipod/i.test(ua)) os = 'iOS';
+  else if (/mac/i.test(ua)) os = 'Mac';
+  else if (/win/i.test(ua)) os = 'Windows';
+  else if (/linux/i.test(ua)) os = 'Linux';
+
+  let browser = '';
+  if (/edg/i.test(ua)) browser = 'Edge';
+  else if (/opr\//i.test(ua)) browser = 'Opera';
+  else if (/firefox|fxios/i.test(ua)) browser = 'Firefox';
+  else if (/chrome|crios/i.test(ua)) browser = 'Chrome';
+  else if (/safari/i.test(ua)) browser = 'Safari';
+
+  return browser ? `${os} · ${browser}` : os;
 }

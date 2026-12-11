@@ -49,16 +49,26 @@ export class NearbyGateway implements OnGatewayDisconnect {
     const inRoom = Array.from(this.peers.values()).filter((p) => p.room === room);
     const free = inRoom.filter((p) => !p.sessionId);
 
-    const counts = new Map<string, number>();
+    // Count each physical browser once, however many tabs it has open.
+    const sessionDevices = new Map<string, Set<string>>();
     inRoom.forEach((p) => {
-      if (p.sessionId) counts.set(p.sessionId, (counts.get(p.sessionId) || 0) + 1);
+      if (!p.sessionId) return;
+      if (!sessionDevices.has(p.sessionId)) sessionDevices.set(p.sessionId, new Set());
+      sessionDevices.get(p.sessionId).add(p.deviceId);
     });
-    const sessions = Array.from(counts, ([sessionId, count]) => ({ sessionId, count }));
+    const sessions = Array.from(sessionDevices, ([sessionId, ids]) => ({
+      sessionId,
+      count: ids.size,
+    }));
+
+    // One card per deviceId (latest tab represents it).
+    const byDevice = new Map<string, Peer>();
+    free.forEach((p) => byDevice.set(p.deviceId, p));
 
     for (const me of free) {
       this.server.to(me.socketId).emit('nearby:list', {
-        devices: free
-          .filter((p) => p.socketId !== me.socketId)
+        devices: Array.from(byDevice.values())
+          .filter((p) => p.deviceId !== me.deviceId)
           .map((p) => ({ socketId: p.socketId, label: p.label })),
         sessions,
       });
