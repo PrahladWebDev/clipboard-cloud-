@@ -23,6 +23,18 @@ export function getOrCreateDeviceId(): string {
   }
 }
 
+const ADJ = ['Swift', 'Calm', 'Brave', 'Bright', 'Cosmic', 'Lucky', 'Mighty', 'Silent', 'Sunny', 'Wild', 'Cool', 'Happy', 'Quick', 'Royal', 'Neon', 'Misty'];
+const ANI = ['Panda', 'Fox', 'Tiger', 'Eagle', 'Otter', 'Wolf', 'Koala', 'Falcon', 'Lion', 'Dolphin', 'Hawk', 'Bear', 'Lynx', 'Cobra', 'Owl', 'Zebra'];
+
+// A friendly, stable name for this browser (same deviceId -> same name),
+// e.g. "Swift Panda 42", so people can tell devices apart.
+export function getDeviceName(): string {
+  const id = getOrCreateDeviceId();
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
+  return `${ADJ[h % 16]} ${ANI[(h >>> 4) % 16]} ${h % 90 + 10}`;
+}
+
 export function detectDeviceLabel(): string {
   if (typeof navigator === 'undefined') return 'Device';
   const ua = navigator.userAgent;
@@ -40,5 +52,5 @@ export function detectDeviceLabel(): string {
   else if (/chrome|crios/i.test(ua)) browser = 'Chrome';
   else if (/safari/i.test(ua)) browser = 'Safari';
 
-  return browser ? `${os} · ${browser}` : os;
+  return `${getDeviceName()} · ${browser ? `${os} · ${browser}` : os}`;
 }

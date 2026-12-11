@@ -96,7 +96,7 @@ export class NearbyGateway implements OnGatewayDisconnect {
     this.peers.set(client.id, {
       socketId: client.id,
       deviceId: payload?.deviceId || client.id,
-      label: (payload?.label || 'Device').slice(0, 40),
+      label: (payload?.label || 'Device').slice(0, 60),
       room,
       sessionId: payload?.sessionId || undefined,
     });
