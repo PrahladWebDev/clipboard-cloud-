@@ -13,6 +13,7 @@ import FileDrop from '@/components/FileDrop';
 import ClipboardHistory, { ClipboardItem } from '@/components/ClipboardHistory';
 import DeviceList, { Device } from '@/components/DeviceList';
 import DiffChecker from '@/components/DiffChecker';
+import NearbyHost from '@/components/NearbyHost';
 
 interface PairingInfo {
   code: string;
@@ -298,6 +299,8 @@ export default function ClipboardSessionPage() {
           </label>
         </div>
       </div>
+
+      <NearbyHost sessionId={sessionId} enabled={!isEncrypted} />
 
       {notice && (
         <div className="card" style={{ marginBottom: 16, padding: '10px 16px', borderColor: 'var(--accent)', fontSize: 14 }}>

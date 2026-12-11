@@ -21,6 +21,7 @@ import {
 import { createSession, joinByCode } from '@/lib/api';
 import { generateKey, exportKeyToBase64 } from '@/lib/crypto';
 import { useAuth } from '@/context/AuthContext';
+import NearbyDevices from '@/components/NearbyDevices';
 
 const FEATURES = [
   { icon: Zap, title: 'Instant sync', text: 'Text, links and images show up on every paired device in real time.' },
@@ -178,6 +179,8 @@ export default function HomePage() {
 
           {error && <div className="lp-error">{error}</div>}
         </section>
+
+        <NearbyDevices />
 
         <section className="lp-section">
           <h2 className="lp-h2">How it works</h2>
