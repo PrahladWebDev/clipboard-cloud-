@@ -15,7 +15,8 @@ self.addEventListener('activate', (event) => {
     // still run the old site. Load them again, once.
     if (keys.includes('clipboard-cloud-v1')) {
       const open = await self.clients.matchAll({ type: 'window' });
-      await Promise.all(open.map((client) => client.navigate(client.url).catch(() => undefined)));
+      // Not awaited: the new page waits for this worker to finish starting.
+      open.forEach((client) => { client.navigate(client.url).catch(() => undefined); });
     }
   })());
 });
