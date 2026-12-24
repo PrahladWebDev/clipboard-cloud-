@@ -1,218 +1,160 @@
 'use client';
 
-import { useState } from 'react';
+import Link from 'next/link';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import {
-  ArrowRight,
-  ClipboardCopy,
-  FileUp,
-  GitCompare,
-  KeyRound,
-  Loader2,
-  Lock,
-  QrCode,
-  ScanLine,
-  ShieldCheck,
-  Smartphone,
-  Timer,
-  Users,
-  Zap,
-} from 'lucide-react';
-import { createSession, joinByCode } from '@/lib/api';
-import { generateKey, exportKeyToBase64 } from '@/lib/crypto';
+import { createSession, joinByCode, problem, sendItem } from '@/lib/api';
+import { exportKeyToBase64, generateKey, sealItem } from '@/lib/crypto';
+import { openMyDevices } from '@/lib/auth';
+import { forgetSession, listSessions, Membership, saveMembership } from '@/lib/sessions';
+import { DURATIONS } from '@/lib/durations';
+import { kindOf, timeAgo, timeLeft } from '@/lib/format';
 import { useAuth } from '@/context/AuthContext';
-import NearbyDevices from '@/components/NearbyDevices';
+import TopBar from '@/components/TopBar';
+import CodeInput from '@/components/CodeInput';
+import { NearbyDevices } from '@/components/Nearby';
+import { useToasts } from '@/components/Toasts';
 
-const FEATURES = [
-  { icon: Zap, title: 'Instant sync', text: 'Text, links and images show up on every paired device in real time.' },
-  { icon: ShieldCheck, title: 'End-to-end encryption', text: 'Optional AES encryption. The key never touches the server.' },
-  { icon: FileUp, title: 'File sharing', text: 'Send files up to 50 MB with a one-tap download on the other side.' },
-  { icon: Users, title: 'Multi-device', text: 'Pair as many devices as you need with one QR or code.' },
-  { icon: GitCompare, title: 'Diff checker', text: 'Compare two snippets together, live, across devices.' },
-  { icon: Timer, title: 'Auto-expiring', text: 'Shared files are deleted after 24 hours. Pin what you want to keep.' },
-];
-
-const STEPS = [
-  { icon: QrCode, title: 'Generate a code', text: 'Start a session on any device. No account needed.' },
-  { icon: ScanLine, title: 'Scan or enter it', text: 'Scan the QR code or type the 6-digit code on another device.' },
-  { icon: ClipboardCopy, title: 'Copy and paste', text: 'Whatever you share appears everywhere, instantly.' },
-];
+const EXAMPLE = 'Type something here.\nIt copies through to every device.';
 
 export default function HomePage() {
   const router = useRouter();
-  const { user, loading: authLoading, logout } = useAuth();
-  const [code, setCode] = useState('');
+  const { user } = useAuth();
+  const { notify, view } = useToasts();
+  const [text, setText] = useState('');
+  const [hours, setHours] = useState(24);
   const [encrypted, setEncrypted] = useState(false);
-  const [loading, setLoading] = useState<'create' | 'join' | null>(null);
-  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [recent, setRecent] = useState<Membership[]>([]);
 
-  async function handleCreate() {
-    setError('');
-    setLoading('create');
+  useEffect(() => setRecent(listSessions()), [user]);
+
+  async function start() {
+    setBusy(true);
     try {
-      const session = await createSession(encrypted);
-      let encryptionKeyB64: string | null = null;
-      if (encrypted) {
-        const key = await generateKey();
-        encryptionKeyB64 = await exportKeyToBase64(key);
+      const key = encrypted ? await generateKey() : null;
+      const mine = saveMembership({ ...(await createSession(encrypted, hours)), key: key && (await exportKeyToBase64(key)) });
+      const typed = text.trim();
+      if (typed) {
+        const draft = { type: kindOf(typed), content: typed };
+        await sendItem(mine, key ? await sealItem(key, draft) : draft);
       }
-      sessionStorage.setItem(
-        `pairing:${session.sessionId}`,
-        JSON.stringify({ ...session, encryptionKeyB64 }),
-      );
-      router.push(`/clipboard/${session.sessionId}`);
-    } catch (e: any) {
-      setError('Could not create a session. Is the backend running?');
-    } finally {
-      setLoading(null);
+      router.push(`/clipboard/${mine.sessionId}`);
+    } catch (err) {
+      notify(problem(err, 'The session could not be started. Try again.'));
+      setBusy(false);
     }
   }
 
-  async function handleJoin() {
-    if (code.trim().length !== 6) {
-      setError('Enter the 6-digit code shown on the other device.');
-      return;
-    }
-    setError('');
-    setLoading('join');
+  async function join(code: string) {
     try {
-      const { sessionId } = await joinByCode(code.trim());
-      router.push(`/clipboard/${sessionId}`);
-    } catch (e: any) {
-      setError(
-        e?.response?.data?.message ||
-          'Invalid code. Ask the other device to generate a new one.',
-      );
-    } finally {
-      setLoading(null);
+      router.push(`/clipboard/${saveMembership(await joinByCode(code)).sessionId}`);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, message: problem(err) };
     }
   }
+
+  async function myDevices() {
+    try {
+      const known = listSessions().find((s) => s.personal);
+      router.push(`/clipboard/${(known || saveMembership(await openMyDevices())).sessionId}`);
+    } catch (err) {
+      notify(problem(err));
+    }
+  }
+
+  const shown = text || EXAMPLE;
+  const sessions = recent.filter((s) => !s.personal);
 
   return (
     <>
-      <nav className="lp-nav">
-        <div className="lp-nav__inner">
-          <a href="/" className="lp-logo">
-            <span className="lp-logo__mark">
-              <ClipboardCopy size={18} strokeWidth={2.25} />
-            </span>
-            Clipboard Cloud
-          </a>
-          <div className="lp-nav__links">
-            {authLoading ? null : user ? (
-              <>
-                <a href="/snippets" className="lp-link">My snippets</a>
-                <span className="lp-link lp-hide-sm">{user.email}</span>
-                <button onClick={logout} className="lp-link lp-link--btn">Log out</button>
-              </>
-            ) : (
-              <>
-                <a href="/login" className="lp-link">Log in</a>
-                <a href="/register" className="lp-nav__cta">Sign up</a>
-              </>
-            )}
-          </div>
-        </div>
-      </nav>
+      <TopBar />
+      <main className="home">
+        <section className="hero">
+          <div className="hero-words">
+            <h1>Copy here. Paste&nbsp;there.</h1>
+            <p className="lead">Move text, links and files between your phone and computer. No login, nothing to install.</p>
 
-      <main className="container lp-main">
-        <section className="lp-hero">
-          <span className="lp-badge">
-            <span className="dot" /> No login required
-          </span>
-          <h1 className="lp-title">
-            Copy on one device.
-            <br />
-            <span className="gradient-text">Paste on any other.</span>
-          </h1>
-          <p className="lp-sub">
-            Pair your phone, laptop and tablet in seconds with a QR code, then share text,
-            links, images and files instantly.
-          </p>
-        </section>
-
-        <section className="lp-actions">
-          <div className="lp-panel" style={{ animationDelay: '0.05s' }}>
-            <div className="lp-icon-tile"><Smartphone size={20} /></div>
-            <h2 className="lp-panel__title">Start on this device</h2>
-            <p className="lp-panel__text">
-              Generate a QR code and a 6-digit code for your other devices to join.
-            </p>
-            <label className="lp-check">
-              <input
-                type="checkbox"
-                checked={encrypted}
-                onChange={(e) => setEncrypted(e.target.checked)}
-              />
-              <Lock size={14} />
-              End-to-end encrypt this session
-            </label>
-            <button className="btn lp-btn" onClick={handleCreate} disabled={loading !== null}>
-              {loading === 'create' ? (
-                <><Loader2 size={16} className="lp-spin" /> Creating</>
-              ) : (
-                <>Generate pairing code <ArrowRight size={16} /></>
-              )}
-            </button>
-          </div>
-
-          <div className="lp-panel" style={{ animationDelay: '0.15s' }}>
-            <div className="lp-icon-tile"><KeyRound size={20} /></div>
-            <h2 className="lp-panel__title">Join a session</h2>
-            <p className="lp-panel__text">Enter the 6-digit code shown on the other device.</p>
-            <div className="lp-join">
-              <input
-                value={code}
-                onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                onKeyDown={(e) => e.key === 'Enter' && handleJoin()}
-                placeholder="000000"
-                inputMode="numeric"
-                maxLength={6}
-                aria-label="6-digit pairing code"
-                className="lp-code-input"
-              />
-              <button className="btn secondary lp-btn" onClick={handleJoin} disabled={loading !== null}>
-                {loading === 'join' ? <Loader2 size={16} className="lp-spin" /> : <>Join <ArrowRight size={16} /></>}
+            <div className="start">
+              <button className="btn big" onClick={start} disabled={busy}>
+                {busy ? 'Starting' : text.trim() ? 'Send this to my devices' : 'Start a session'}
               </button>
+              <fieldset className="choice">
+                <legend>Everything is deleted after</legend>
+                {DURATIONS.map((d) => (
+                  <label key={d.hours}>
+                    <input type="radio" name="hours" checked={hours === d.hours} onChange={() => setHours(d.hours)} />
+                    <span>{d.label}</span>
+                  </label>
+                ))}
+              </fieldset>
+              <label className="check">
+                <input type="checkbox" checked={encrypted} onChange={(e) => setEncrypted(e.target.checked)} />
+                <span>End-to-end encrypt it<small>Only your devices get the key. The server can&rsquo;t read a thing.</small></span>
+              </label>
+            </div>
+
+            <div className="join">
+              <h2>Have a code from another device?</h2>
+              <CodeInput onJoin={join} />
             </div>
           </div>
 
-          {error && <div className="lp-error">{error}</div>}
-        </section>
-
-        <NearbyDevices />
-
-        <section className="lp-section">
-          <h2 className="lp-h2">How it works</h2>
-          <div className="lp-grid lp-grid--3">
-            {STEPS.map(({ icon: Icon, title, text }, i) => (
-              <div key={title} className="lp-feature">
-                <div className="lp-step-no">0{i + 1}</div>
-                <div className="lp-icon-tile"><Icon size={20} /></div>
-                <h3>{title}</h3>
-                <p>{text}</p>
-              </div>
-            ))}
+          <div className="copies">
+            <div className="sheet copy-1">
+              <label htmlFor="try">Your laptop</label>
+              <textarea id="try" value={text} onChange={(e) => setText(e.target.value.slice(0, 5000))} placeholder={EXAMPLE} spellCheck={false} />
+            </div>
+            <div className="sheet copy-2" data-paper="canary" aria-hidden="true"><span>Your phone</span><p>{shown}</p></div>
+            <div className="sheet copy-3" data-paper="pink" aria-hidden="true"><span>Your tablet</span><p>{shown}</p></div>
           </div>
         </section>
 
-        <section className="lp-section">
-          <h2 className="lp-h2">Built for real workflows</h2>
-          <div className="lp-grid lp-grid--3">
-            {FEATURES.map(({ icon: Icon, title, text }) => (
-              <div key={title} className="lp-feature">
-                <div className="lp-icon-tile"><Icon size={20} /></div>
-                <h3>{title}</h3>
-                <p>{text}</p>
+        <section className="lists">
+          <div>
+            <h2>Your sessions</h2>
+            {user ? (
+              <div className="mine">
+                <span><b>My devices</b><small>Always on, for every device you log in on. No code needed.</small></span>
+                <button className="btn small" onClick={myDevices}>Open</button>
               </div>
-            ))}
+            ) : (
+              <p className="soft"><Link href="/login">Log in</Link> to get a clipboard that connects all your devices by itself.</p>
+            )}
+            {sessions.length > 0 && (
+              <ul className="rows">
+                {sessions.map((s) => (
+                  <li key={s.sessionId}>
+                    <span><b>{s.code ? `Session ${s.code}` : 'Session'}</b><small>Opened {timeAgo(s.openedAt || 0)}, ends in {timeLeft(s.expiresAt)}</small></span>
+                    <span className="actions">
+                      <button className="btn small quiet" onClick={() => { forgetSession(s.sessionId); setRecent(listSessions()); }}>Forget</button>
+                      <Link className="btn small" href={`/clipboard/${s.sessionId}`}>Open</Link>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          <div>
+            <h2>Devices nearby</h2>
+            <NearbyDevices notify={notify} />
           </div>
         </section>
 
-        <footer className="lp-footer">
-          Nothing is stored long-term unless you pin an item or save it to an account.
-        </footer>
+        <section className="facts">
+          <h2>What you can do with it</h2>
+          <dl>
+            <div><dt>Share from your phone</dt><dd>Install the site on Android and it appears in the Share menu of every app.</dd></div>
+            <div><dt>Send a password once</dt><dd>One-time items open on one device, then they are gone for everyone.</dd></div>
+            <div><dt>Move very large files</dt><dd>Over 50 MB, files go straight from one device to the other and never touch the server.</dd></div>
+            <div><dt>Right-click to send</dt><dd>The <Link href="/extension">browser extension</Link> sends a selection, link or page from anywhere.</dd></div>
+            <div><dt>Compare two texts</dt><dd>Paste one side on each device and see the differences together.</dd></div>
+            <div><dt>Keep what matters</dt><dd>Save items to your account, in folders and with tags, for as long as you like.</dd></div>
+          </dl>
+        </section>
       </main>
+      {view}
     </>
   );
 }

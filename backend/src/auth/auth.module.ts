@@ -6,10 +6,13 @@ import { PassportModule } from '@nestjs/passport';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { JwtStrategy } from './jwt.strategy';
+import { MailService } from '../mail/mail.service';
+import { PairingModule } from '../pairing/pairing.module';
 import { User, UserSchema } from './schemas/user.schema';
 
 @Module({
   imports: [
+    PairingModule,
     PassportModule,
     MongooseModule.forFeature([{ name: User.name, schema: UserSchema }]),
     // registerAsync + ConfigService (rather than a plain object with
@@ -33,7 +36,7 @@ import { User, UserSchema } from './schemas/user.schema';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, JwtStrategy],
+  providers: [AuthService, JwtStrategy, MailService],
   exports: [AuthService],
 })
 export class AuthModule {}

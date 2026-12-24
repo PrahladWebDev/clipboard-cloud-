@@ -1,44 +1,59 @@
-import { IsBoolean, IsIn, IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsBoolean, IsIn, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 
 export type ClipboardItemType = 'text' | 'url' | 'image' | 'file';
+
+// Browsers cap text at 500 KB; encrypting it adds about a third.
+export const MAX_CONTENT = 700_000;
+const TOO_LARGE = { message: 'That text is too long (500 KB at most). Send it as a file instead.' };
 
 export class PushClipboardItemDto {
   @IsIn(['text', 'url', 'image', 'file'])
   type: ClipboardItemType;
 
-  /** For text/url/image(base64 data-url): the raw content. For file: metadata only. */
+  /** The text or link. Ignored for images and files. */
   @IsString()
-  @MaxLength(500_000, {
-    message: 'Clipboard content is too large (500KB max for text/links).',
-  })
+  @MaxLength(MAX_CONTENT, TOO_LARGE)
   content: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(1000)
   fileName?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(200)
   fileUrl?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(200)
   mimeType?: string;
 
   @IsOptional()
   @IsBoolean()
   encrypted?: boolean;
 
+  /** Disappears for everyone once one device has opened it. Text and links only. */
   @IsOptional()
-  @IsString()
-  deviceLabel?: string;
+  @IsBoolean()
+  burn?: boolean;
 
-  /** Optional free-text note shown to every device explaining what this
-   * content is / what it's for, e.g. "Wifi password for the office". */
+  /** Optional note shown to every device, e.g. "Wifi password for the office". */
   @IsOptional()
   @IsString()
-  @MaxLength(300, { message: 'Description can be at most 300 characters.' })
+  @MaxLength(2000, { message: 'The note is too long.' }) // 300 characters, encrypted
   description?: string;
+}
+
+export class EditClipboardItemDto {
+  @IsIn(['text', 'url'])
+  type: 'text' | 'url';
+
+  @IsString()
+  @MinLength(1)
+  @MaxLength(MAX_CONTENT, TOO_LARGE)
+  content: string;
 }
 
 export interface ClipboardItem {
@@ -49,12 +64,12 @@ export interface ClipboardItem {
   fileUrl?: string;
   mimeType?: string;
   encrypted?: boolean;
+  burn?: boolean;
   deviceLabel?: string;
   description?: string;
   pinned: boolean;
   createdAt: number;
-  /** Socket id of whoever pushed this item — set server-side, never trusted
-   * from the client — so we can tell the sender apart from other devices
-   * for permission checks (e.g. only the sender or the host may delete). */
-  senderSocketId?: string;
+  editedAt?: number;
+  /** Which device sent it. Set by the server, never taken from the client. */
+  senderId?: string;
 }

@@ -17,8 +17,16 @@ export class SavedSnippet {
   @Prop()
   fileName?: string;
 
+  /** Only on snippets saved by older versions; those files are gone after a day. */
   @Prop()
   fileUrl?: string;
+
+  /** The account's own copy of a file. */
+  @Prop()
+  savedName?: string;
+
+  @Prop({ default: 0 })
+  size: number;
 
   @Prop()
   mimeType?: string;
@@ -28,6 +36,13 @@ export class SavedSnippet {
 
   @Prop()
   description?: string;
+
+  @Prop({ default: '' })
+  folder: string;
+
+  @Prop({ type: [String], default: [] })
+  tags: string[];
 }
 
 export const SavedSnippetSchema = SchemaFactory.createForClass(SavedSnippet);
+SavedSnippetSchema.index({ owner: 1, createdAt: -1 });

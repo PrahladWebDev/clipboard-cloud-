@@ -13,6 +13,10 @@ export class User {
 
   @Prop()
   displayName?: string;
+
+  /** Logins from before this moment no longer work. */
+  @Prop()
+  passwordChangedAt?: Date;
 }
 
 export const UserSchema = SchemaFactory.createForClass(User);

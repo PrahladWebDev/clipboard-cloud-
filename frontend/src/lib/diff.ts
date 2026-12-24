@@ -12,6 +12,8 @@ export type DiffLineType = 'equal' | 'add' | 'remove';
 export interface DiffWordSegment {
   text: string;
   changed: boolean;
+  /** Which text a changed word is in. */
+  side?: 'add' | 'remove';
 }
 
 export interface DiffLine {
@@ -48,7 +50,9 @@ function splitChunk(value: string): string[] {
 }
 
 export function diffLines(left: string, right: string): DiffResult {
-  const chunks = jsDiffLines(left, right);
+  // Without this, a last line with no line break never equals the same line with one.
+  const ended = (text: string) => (!text || text.endsWith('\n') ? text : `${text}\n`);
+  const chunks = jsDiffLines(ended(left.replace(/\r\n/g, '\n')), ended(right.replace(/\r\n/g, '\n')));
   const lines: DiffLine[] = [];
   const stats: DiffStats = { additions: 0, removals: 0, unchanged: 0 };
   let leftNo = 0;
@@ -124,5 +128,5 @@ export function diffLines(left: string, right: string): DiffResult {
  *  tokens within a modified line rather than the whole line. */
 function wordDiffSegments(oldLine: string, newLine: string): DiffWordSegment[] {
   const parts = jsDiffWords(oldLine, newLine);
-  return parts.map((p) => ({ text: p.value, changed: !!(p.added || p.removed) }));
+  return parts.map((p) => ({ text: p.value, changed: !!(p.added || p.removed), side: p.added ? 'add' as const : p.removed ? 'remove' as const : undefined }));
 }

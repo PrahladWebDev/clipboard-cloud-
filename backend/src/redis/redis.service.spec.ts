@@ -1,42 +1,42 @@
 import { RedisService } from './redis.service';
 
-// No Redis instance is expected to be reachable in the unit test
-// environment, so this exercises the in-memory fallback path — which is
-// exactly what local/dev users without Docker will experience too.
-describe('RedisService (in-memory fallback)', () => {
+// No Redis is reachable here, so this exercises the in-memory store.
+describe('RedisService (in memory)', () => {
   let service: RedisService;
 
   beforeEach(() => {
     service = new RedisService();
   });
+  afterEach(() => jest.useRealTimers());
 
-  it('sets and gets a value', async () => {
-    await service.set('k1', 'hello');
-    expect(await service.get('k1')).toBe('hello');
+  it('sets, gets and deletes a value', async () => {
+    await service.set('k', 'hello');
+    expect(await service.get('k')).toBe('hello');
+    expect(await service.del('k')).toBe(true);
+    expect(await service.del('k')).toBe(false);
+    expect(await service.get('k')).toBeNull();
   });
 
-  it('returns null for missing keys', async () => {
-    expect(await service.get('does-not-exist')).toBeNull();
+  it('forgets a value when its time is up', async () => {
+    jest.useFakeTimers();
+    await service.set('k', 'v', 10);
+    jest.advanceTimersByTime(9_000);
+    expect(await service.get('k')).toBe('v');
+    jest.advanceTimersByTime(2_000);
+    expect(await service.get('k')).toBeNull();
   });
 
-  it('deletes a value', async () => {
-    await service.set('k2', 'v');
-    await service.del('k2');
-    expect(await service.get('k2')).toBeNull();
+  it('claims a key only once', async () => {
+    expect(await service.claim('c', '1', 60)).toBe(true);
+    expect(await service.claim('c', '2', 60)).toBe(false);
+    expect(await service.get('c')).toBe('1');
   });
 
-  it('caps a list with listPushCapped', async () => {
-    for (let i = 0; i < 5; i++) {
-      await service.listPushCapped('list1', `item-${i}`, 3);
-    }
-    const items = await service.listAll('list1');
-    expect(items).toHaveLength(3);
-    expect(items[0]).toBe('item-4'); // most recent first
-  });
-
-  it('reports existence correctly', async () => {
-    expect(await service.exists('nope')).toBe(false);
-    await service.set('yes', '1');
-    expect(await service.exists('yes')).toBe(true);
+  it('keeps hashes and says how many fields were removed', async () => {
+    await service.hset('h', 'a', '1');
+    await service.hset('h', 'b', '2');
+    expect(await service.hall('h')).toEqual({ a: '1', b: '2' });
+    expect(await service.hdel('h', 'a', 'nope')).toBe(1);
+    expect(await service.hget('h', 'a')).toBeNull();
   });
 });

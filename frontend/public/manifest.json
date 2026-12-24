@@ -1,13 +1,12 @@
 {
   "name": "Clipboard Cloud",
   "short_name": "ClipCloud",
-  "description": "Sync your clipboard instantly across devices with a QR or 6-digit code. No login required.",
+  "description": "Move text, links and files between your devices with a QR code or a 6-digit code. No login needed.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#0b0d12",
-  "theme_color": "#0b0d12",
-  "orientation": "portrait-primary",
+  "background_color": "#dfe8f3",
+  "theme_color": "#dfe8f3",
   "icons": [
     {
       "src": "/icon-192.png",
@@ -27,5 +26,24 @@
       "type": "image/png",
       "purpose": "maskable"
     }
-  ]
+  ],
+  "id": "/",
+  "share_target": {
+    "action": "/share",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url",
+      "files": [
+        {
+          "name": "files",
+          "accept": [
+            "*/*"
+          ]
+        }
+      ]
+    }
+  }
 }

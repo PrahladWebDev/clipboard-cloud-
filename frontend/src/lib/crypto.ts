@@ -28,6 +28,7 @@ export async function exportKeyToBase64(key: CryptoKey): Promise<string> {
 
 export async function importKeyFromBase64(b64: string): Promise<CryptoKey> {
   const raw = base64ToArrayBuffer(b64);
+  if (raw.byteLength !== 32) throw new Error('Not a session key.');
   return crypto.subtle.importKey('raw', raw, ALGO, true, ['encrypt', 'decrypt']);
 }
 
@@ -101,4 +102,14 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes.buffer;
+}
+
+/** Encrypts the parts of an item a server could read: its text, note and file name. */
+export async function sealItem<T extends { type: string; content: string; description?: string; fileName?: string }>(key: CryptoKey, item: T): Promise<T & { encrypted: true }> {
+  const seal = (text?: string) => (text ? encryptText(key, text) : Promise.resolve(undefined));
+  const isText = item.type === 'text' || item.type === 'url';
+  const [content, description, fileName] = await Promise.all([
+    isText ? seal(item.content) : Promise.resolve(''), seal(item.description), seal(item.fileName),
+  ]);
+  return { ...item, content: content || '', description, fileName, encrypted: true };
 }

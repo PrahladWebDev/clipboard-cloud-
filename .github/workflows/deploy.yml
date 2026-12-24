@@ -22,6 +22,8 @@ jobs:
             set -e
             echo "=== Pulling latest code ==="
             cd /var/www/projects/clipboard-cloud
+            # npm install may have rewritten these; they must not block the pull
+            git checkout -- backend/package-lock.json frontend/package-lock.json
             git pull origin main
 
             echo "=== Building backend ==="

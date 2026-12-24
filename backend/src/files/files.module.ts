@@ -1,13 +1,12 @@
 import { Module } from '@nestjs/common';
-import { JwtModule } from '@nestjs/jwt';
+import { PairingModule } from '../pairing/pairing.module';
 import { FilesController } from './files.controller';
+import { FilesService } from './files.service';
 
 @Module({
-  imports: [
-    JwtModule.register({
-      secret: process.env.JWT_SECRET || 'dev-secret-change-me',
-    }),
-  ],
+  imports: [PairingModule],
   controllers: [FilesController],
+  providers: [FilesService],
+  exports: [FilesService],
 })
 export class FilesModule {}

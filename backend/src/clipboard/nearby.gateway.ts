@@ -8,7 +8,7 @@ import {
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
 import { v4 as uuidv4 } from 'uuid';
-import { PairingService } from '../pairing/pairing.service';
+import { PairingService, cleanLabel } from '../pairing/pairing.service';
 
 interface Peer {
   socketId: string;
@@ -28,7 +28,7 @@ export class NearbyGateway implements OnGatewayDisconnect {
   private peers = new Map<string, Peer>(); // socketId -> Peer
   private pending = new Map<
     string,
-    { fromSocketId: string; room: string; sessionId: string | null; joinSessionId?: string }
+    { fromSocketId: string; room: string; sessionId: string | null; joinSessionId?: string; starting?: Promise<string> }
   >(); // requestId -> request
 
   constructor(private readonly pairingService: PairingService) {}
@@ -89,15 +89,25 @@ export class NearbyGateway implements OnGatewayDisconnect {
   }
 
   @SubscribeMessage('nearby:announce')
-  onAnnounce(
+  async onAnnounce(
     @ConnectedSocket() client: Socket,
-    @MessageBody() payload: { deviceId?: string; label?: string; sessionId?: string },
+    @MessageBody() payload: { deviceId?: string; label?: string; sessionId?: string; token?: string },
   ) {
+    // Only a device that is really in a session may answer for it.
+    if (payload?.sessionId) {
+      try {
+        const { session } = await this.pairingService.authorize(payload.sessionId, payload.token);
+        if (session.encrypted || session.userId) return;
+      } catch {
+        return;
+      }
+      if (!client.connected) return;
+    }
     const room = this.roomOf(client);
     this.peers.set(client.id, {
       socketId: client.id,
-      deviceId: payload?.deviceId || client.id,
-      label: (payload?.label || 'Device').slice(0, 60),
+      deviceId: String(payload?.deviceId || client.id).slice(0, 80),
+      label: cleanLabel(payload?.label),
       room,
       sessionId: payload?.sessionId || undefined,
     });
@@ -157,19 +167,20 @@ export class NearbyGateway implements OnGatewayDisconnect {
       return { ok: true };
     }
 
-    if (!req.sessionId) {
-      const { sessionId } = await this.pairingService.createSession({
-        origin: process.env.CORS_ORIGIN || 'http://localhost:3000',
+    const requester = this.peers.get(req.fromSocketId);
+    if (!requester) return { ok: false, expired: true };
+    try {
+      // The requester starts the session, so it becomes the host. Kept as a
+      // promise, so two devices accepting at once end up in the same one.
+      req.starting ??= this.pairingService.createSession({ deviceLabel: requester.label }).then((started) => {
+        this.server.to(req.fromSocketId).emit('nearby:accepted', started);
+        return started.sessionId;
       });
-      req.sessionId = sessionId;
-      // Requester joins first so it becomes host.
-      this.server.to(req.fromSocketId).emit('nearby:accepted', { sessionId });
-      setTimeout(
-        () => this.server.to(me.socketId).emit('nearby:accepted', { sessionId }),
-        400,
-      );
-    } else {
-      this.server.to(me.socketId).emit('nearby:accepted', { sessionId: req.sessionId });
+      req.sessionId = await req.starting;
+      const joined = await this.pairingService.admit(req.sessionId, me.label);
+      this.server.to(me.socketId).emit('nearby:accepted', joined);
+    } catch (err) {
+      return { ok: false, message: (err as Error).message };
     }
     return { ok: true };
   }
@@ -206,7 +217,7 @@ export class NearbyGateway implements OnGatewayDisconnect {
 
   // Session member -> joiner: accept / decline (any member can answer)
   @SubscribeMessage('nearby:respondJoin')
-  onRespondJoin(
+  async onRespondJoin(
     @ConnectedSocket() client: Socket,
     @MessageBody() payload: { requestId: string; accept: boolean },
   ) {
@@ -217,9 +228,14 @@ export class NearbyGateway implements OnGatewayDisconnect {
 
     this.pending.delete(payload.requestId);
     if (payload.accept) {
-      this.server
-        .to(req.fromSocketId)
-        .emit('nearby:accepted', { sessionId: req.joinSessionId });
+      const joiner = this.peers.get(req.fromSocketId);
+      if (!joiner) return { ok: false, expired: true };
+      try {
+        const joined = await this.pairingService.admit(req.joinSessionId, joiner.label);
+        this.server.to(req.fromSocketId).emit('nearby:accepted', joined);
+      } catch (err) {
+        return { ok: false, message: (err as Error).message };
+      }
     } else {
       this.server.to(req.fromSocketId).emit('nearby:declined', { byLabel: me.label });
     }

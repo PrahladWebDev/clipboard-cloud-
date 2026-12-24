@@ -1,98 +1,54 @@
 import {
   BadRequestException,
-  Body,
   Controller,
+  ForbiddenException,
   Get,
-  Headers,
-  Logger,
   NotFoundException,
-  OnModuleDestroy,
-  OnModuleInit,
   Param,
   Post,
   Query,
+  Req,
   Res,
   UploadedFile,
+  UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { JwtService } from '@nestjs/jwt';
 import { diskStorage } from 'multer';
-import { extname, join, resolve } from 'path';
-import { existsSync, promises as fsp } from 'fs';
+import { extname } from 'path';
 import { v4 as uuidv4 } from 'uuid';
 import type { Response } from 'express';
-import { RedisService } from '../redis/redis.service';
+import { SessionGuard } from '../pairing/session.guard';
+import { PairingService } from '../pairing/pairing.service';
+import { FilesService, fileTtlHours, fileTtlMs, uploadDir } from './files.service';
 
-const uploadDir = process.env.UPLOAD_DIR || './uploads';
 // Hard cap per file. 50 MB unless overridden by MAX_FILE_SIZE_MB.
 const maxSizeMb = Number(process.env.MAX_FILE_SIZE_MB) || 50;
-// Uploaded files are deleted this many hours after upload (default 24h).
-const fileTtlHours = Number(process.env.FILE_TTL_HOURS) || 24;
-const fileTtlMs = fileTtlHours * 60 * 60 * 1000;
 // Per-IP uploads allowed per minute. Multi-file uploads send one request per
 // file, so this must be >= the frontend's MAX_FILES_PER_BATCH.
 const uploadRateLimit = Number(process.env.UPLOAD_RATE_LIMIT) || 30;
-const CLEANUP_INTERVAL_MS = 15 * 60 * 1000;
 
-// Extensions we refuse to serve/execute-adjacent content for. This isn't a
-// substitute for a real malware scan, but blocks the most obvious abuse of a
-// public, no-login file relay.
-const BLOCKED_EXTENSIONS = new Set([
-  '.exe', '.bat', '.cmd', '.sh', '.msi', '.com', '.scr', '.jar', '.app',
-]);
+// Extensions we refuse. This isn't a substitute for a real malware scan, but
+// blocks the most obvious abuse of a public, no-login file relay.
+const BLOCKED_EXTENSIONS = new Set(['.exe', '.bat', '.cmd', '.sh', '.msi', '.com', '.scr', '.jar', '.app']);
 
-const fileOwnerKey = (fileName: string) => `file-owner:${fileName}`;
-const fileNameKey = (fileName: string) => `file-name:${fileName}`;
+// Shown in the browser; anything else (HTML and SVG above all) only downloads,
+// so an uploaded page can never run on this address.
+const INLINE_TYPES: Record<string, string> = {
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
+  '.avif': 'image/avif', '.pdf': 'application/pdf', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mp3': 'audio/mpeg',
+};
 
 @Controller('files')
-export class FilesController implements OnModuleInit, OnModuleDestroy {
-  private readonly logger = new Logger(FilesController.name);
-  private cleanupTimer: NodeJS.Timeout | null = null;
-
+export class FilesController {
   constructor(
-    private readonly redis: RedisService,
-    private readonly jwtService: JwtService,
+    private readonly files: FilesService,
+    private readonly pairing: PairingService,
   ) {}
 
-  onModuleInit() {
-    this.cleanupExpiredFiles();
-    this.cleanupTimer = setInterval(
-      () => this.cleanupExpiredFiles(),
-      CLEANUP_INTERVAL_MS,
-    );
-  }
-
-  onModuleDestroy() {
-    if (this.cleanupTimer) clearInterval(this.cleanupTimer);
-  }
-
-  /** Deletes every uploaded file older than the TTL (24h by default). */
-  private async cleanupExpiredFiles() {
-    try {
-      const names = await fsp.readdir(uploadDir);
-      const now = Date.now();
-      for (const name of names) {
-        const full = join(uploadDir, name);
-        try {
-          const stat = await fsp.stat(full);
-          if (!stat.isFile() || now - stat.mtimeMs < fileTtlMs) continue;
-          await fsp.unlink(full);
-          await this.redis.del(fileOwnerKey(name));
-          await this.redis.del(fileNameKey(name));
-          this.logger.log(`Deleted expired upload ${name}`);
-        } catch {
-          // file vanished or is locked — try again next sweep
-        }
-      }
-    } catch (err) {
-      this.logger.warn(`Upload cleanup failed: ${(err as Error).message}`);
-    }
-  }
-
-  // Upload rate limit: UPLOAD_RATE_LIMIT uploads per minute per IP (default 30;
-  // global limit is 120/min).
+  // The guard runs before the file is written, so strangers can't fill the disk.
+  @UseGuards(SessionGuard)
   @Throttle({ default: { limit: uploadRateLimit, ttl: 60_000 } })
   @Post('upload')
   @UseInterceptors(
@@ -102,32 +58,26 @@ export class FilesController implements OnModuleInit, OnModuleDestroy {
         filename: (_req, file, cb) => {
           const ext = extname(file.originalname).toLowerCase();
           if (BLOCKED_EXTENSIONS.has(ext)) {
-            cb(new BadRequestException(`File type ${ext} is not allowed.`), '');
+            cb(new BadRequestException(`Files ending in ${ext} can't be shared.`), '');
             return;
           }
-          cb(null, `${uuidv4()}${ext}`);
+          cb(null, `${uuidv4()}${/^\.[a-z0-9]{1,12}$/.test(ext) ? ext : ''}`);
         },
       }),
       limits: { fileSize: maxSizeMb * 1024 * 1024 },
     }),
   )
-  async upload(
-    @UploadedFile() file: Express.Multer.File,
-    @Body('sessionId') sessionId: string,
-  ) {
+  async upload(@Req() req: any, @UploadedFile() file: Express.Multer.File) {
     if (!file) throw new BadRequestException('No file uploaded.');
-    if (!sessionId) {
-      throw new BadRequestException('sessionId is required to upload a file.');
-    }
-
-    // Record which session "owns" this file so only paired devices in that
-    // session (or, later, the authenticated account that saved it — see
-    // download()) can retrieve it, rather than anyone who guesses the URL.
-    await this.redis.set(fileOwnerKey(file.filename), sessionId);
-    await this.redis.set(fileNameKey(file.filename), file.originalname);
-
+    // Browsers send UTF-8 names, which multer reads as latin1.
+    const original = Buffer.from(file.originalname, 'latin1').toString('utf8').slice(0, 255);
+    await this.files.register(file.filename, {
+      sessionId: req.session.sessionId,
+      original,
+      mimeType: file.mimetype,
+    });
     return {
-      fileName: file.originalname,
+      fileName: original,
       mimeType: file.mimetype,
       size: file.size,
       fileUrl: `/api/files/${file.filename}`,
@@ -135,52 +85,43 @@ export class FilesController implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  private hasValidBearerToken(authHeader?: string): boolean {
-    if (!authHeader?.startsWith('Bearer ')) return false;
-    try {
-      this.jwtService.verify(authHeader.slice('Bearer '.length));
-      return true;
-    } catch {
-      return false;
-    }
+  private send(res: Response, path: string, original: string, download: boolean) {
+    const type = INLINE_TYPES[extname(path).toLowerCase()];
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    if (download || !type) return res.download(path, original);
+    res.type(type);
+    return res.sendFile(path);
   }
 
-  @Get(':fileName')
-  async download(
-    @Param('fileName') fileName: string,
-    @Query('sessionId') sessionId: string,
+  @Get('saved/:name')
+  async saved(
+    @Param('name') name: string,
+    @Query('until') until: string,
+    @Query('sig') sig: string,
     @Query('download') download: string,
-    @Headers('authorization') authHeader: string,
+    @Query('as') as: string,
     @Res() res: Response,
   ) {
-    const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, '');
-    const filePath = join(uploadDir, safeName);
-    if (!existsSync(filePath)) {
-      throw new NotFoundException(
-        `File not found — files are deleted ${fileTtlHours} hours after upload.`,
-      );
-    }
+    if (!this.files.checkLink(name, until, sig)) throw new ForbiddenException('This link has expired. Reload the page.');
+    const path = this.files.savedPath(name);
+    if (!path) throw new NotFoundException('File not found.');
+    return this.send(res, path, typeof as === 'string' && as ? as : name, download === '1');
+  }
 
-    // Two ways to be authorized to download:
-    //  1. The request carries the sessionId that owns the file (normal
-    //     pairing flow, checked against Redis).
-    //  2. The request carries a valid account JWT — this covers snippets a
-    //     signed-in user explicitly saved.
-    const authorized = this.hasValidBearerToken(authHeader);
-    if (!authorized) {
-      const owner = await this.redis.get(fileOwnerKey(safeName));
-      if (!owner || !sessionId || owner !== sessionId) {
-        throw new BadRequestException(
-          'A valid sessionId (or account login) is required to download this file.',
-        );
-      }
-    }
-
-    // ?download=1 forces a "Save as…" download using the original file name.
-    if (download === '1') {
-      const original = (await this.redis.get(fileNameKey(safeName))) || safeName;
-      return res.download(resolve(filePath), original);
-    }
-    return res.sendFile(filePath, { root: '.' });
+  // The address carries the device's token, since <img> can't send headers.
+  @Get(':name')
+  async download(
+    @Param('name') name: string,
+    @Query('sessionId') sessionId: string,
+    @Query('t') token: string,
+    @Query('download') download: string,
+    @Res() res: Response,
+  ) {
+    await this.pairing.authorize(sessionId, token);
+    const path = this.files.sharedPath(name);
+    const info = path && (await this.files.info(name));
+    if (!info) throw new NotFoundException(`File not found. Files are deleted ${fileTtlHours} hours after upload.`);
+    if (info.sessionId !== sessionId) throw new ForbiddenException('This file belongs to another session.');
+    return this.send(res, path, info.original, download === '1');
   }
 }

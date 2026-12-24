@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Clipboard Cloud</title>
+<link rel="stylesheet" href="popup.css">
+<main>
+  <h1>Clipboard Cloud</h1>
+  <form id="join" hidden>
+    <label for="code">Code of your session</label>
+    <div class="row"><input id="code" inputmode="numeric" maxlength="7" placeholder="000000" autocomplete="off"><button>Connect</button></div>
+    <p>Start a session at <a id="site" target="_blank" rel="noopener"></a> and type its code here.</p>
+  </form>
+  <form id="key" hidden>
+    <label for="secret">Session key</label>
+    <div class="row"><input id="secret" autocomplete="off"><button>Unlock</button></div>
+    <p>This session is encrypted. On the website, choose Copy key.</p>
+  </form>
+  <form id="send" hidden>
+    <textarea id="text" rows="5" placeholder="Text or link" aria-label="Text or link"></textarea>
+    <div class="row"><button>Send</button><button type="button" id="page" class="quiet">Send this page</button></div>
+  </form>
+  <p id="status" role="status"></p>
+  <button type="button" id="leave" class="link" hidden>Disconnect</button>
+</main>
+<script type="module" src="popup.js"></script>
+</html>

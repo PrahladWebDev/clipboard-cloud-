@@ -62,3 +62,5 @@ docker-compose.override.yml
 *.seed
 *.pid.lock
 .eslintcache
+# ---- Uploaded files ----
+backend/uploads/

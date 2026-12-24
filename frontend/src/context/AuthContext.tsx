@@ -2,12 +2,13 @@
 
 import { createContext, useContext, useEffect, useState } from 'react';
 import * as auth from '@/lib/auth';
+import { forgetPersonal } from '@/lib/sessions';
 
 interface AuthContextValue {
   user: auth.AuthUser | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<void>;
-  register: (email: string, password: string, displayName?: string) => Promise<void>;
+  register: (email: string, password: string) => Promise<void>;
   logout: () => void;
 }
 
@@ -30,10 +31,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         loading,
         login: async (email, password) => setUser(await auth.login(email, password)),
-        register: async (email, password, displayName) =>
-          setUser(await auth.register(email, password, displayName)),
+        register: async (email, password) => setUser(await auth.register(email, password)),
         logout: () => {
           auth.clearToken();
+          forgetPersonal();
           setUser(null);
         },
       }}

@@ -6,12 +6,10 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import helmet from 'helmet';
 import { json, urlencoded } from 'express';
 import { AppModule } from './app.module';
-import * as fs from 'fs';
 
 async function bootstrap() {
-  const uploadDir = process.env.UPLOAD_DIR || './uploads';
-  if (!fs.existsSync(uploadDir)) {
-    fs.mkdirSync(uploadDir, { recursive: true });
+  if (!process.env.JWT_SECRET) {
+    console.warn('JWT_SECRET is not set. Anyone could forge logins: set it in .env before going live.');
   }
 
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
@@ -24,7 +22,7 @@ async function bootstrap() {
     // / SaveSnippetDto) — well past Express's 100KB default.
     bodyParser: false,
   });
-  app.set('trust proxy', 1);   // <-- add this line
+  app.set('trust proxy', 1);
 
   app.use(json({ limit: '2mb' }));
   app.use(urlencoded({ extended: true, limit: '2mb' }));

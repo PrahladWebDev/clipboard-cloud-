@@ -6,87 +6,78 @@ no login required, with an optional account for permanent saved snippets.
 
 ## Tech stack
 
-| Layer        | Choice                                   |
-|--------------|-------------------------------------------|
-| Frontend     | Next.js 14 (App Router) + TypeScript       |
-| Backend      | NestJS 10 + TypeScript                     |
-| Real-time    | Socket.IO                                  |
-| Cache        | Redis (pairing sessions + clipboard history, TTL-based) |
-| Storage      | Local disk storage (multer) for uploaded files/images |
-| Database     | MongoDB, via Mongoose — accounts + permanently saved snippets |
-| Auth         | JWT (passport-jwt), bcrypt password hashing |
+| Layer     | Choice |
+|-----------|--------|
+| Frontend  | Next.js 14 (App Router), TypeScript, plain CSS |
+| Backend   | NestJS 10, TypeScript |
+| Real-time | Socket.IO, WebRTC for large files |
+| Redis     | Sessions, items, codes. Everything has an end time |
+| Disk      | Shared files (deleted after 24 hours) and saved copies |
+| MongoDB   | Accounts, saved items, push keys |
 
 ## Features
 
-- 📋 Sync copied text in real time · 🔗 URLs · 🖼️ images · 📁 arbitrary files
-- 📂 Drag & drop upload, plus paste-an-image-from-OS-clipboard directly (Ctrl/Cmd+V)
-- 📱🖥️ Any device ↔ any device (mobile, desktop, tablet — anything with a browser)
-- ⏳ Auto-delete clipboard history after a configurable time (Redis TTL)
-- 📜 Clipboard history (last 20 items, capped server-side) · ⭐ pin · 🔍 search
-- 🔒 **End-to-end encryption (optional, per session)** — AES-256-GCM, key
-  generated in the browser and never sent to the server (see below)
-- 🕸️ **Offline queue** — clipboard pushes made while disconnected are queued
-  in `localStorage` and sent automatically on reconnect
-- 👥 **Device list** — see every paired device by name, remove ("kick") one
-- 👤 **Optional accounts** (JWT + MongoDB) — save clipboard items permanently
-  to "My saved snippets", independent of any session's expiry
-- 🛡️ **Hardening**: rate limiting (`@nestjs/throttler`, tighter on
-  code-pairing and auth routes), Helmet security headers, per-session file
-  ownership checks on downloads, blocked executable file extensions, payload
-  size caps
-- ✅ Unit + e2e tests (Jest, `supertest`) on the backend; component tests
-  (Jest + React Testing Library) on the frontend
+**Sharing**
+- Text, links, pictures and files, live on every paired device (QR code or 6-digit code)
+- Files over 50 MB go straight from browser to browser over WebRTC
+- One-time items: they open on one device, then are gone for everyone
+- Edit, pin, note, search, clear; items sent offline go out on reconnect
+- Compare two texts together across devices
+
+**Sessions**
+- End after 1 hour, 24 hours or 7 days, with a countdown; the host can change it
+- Host tools: lock, new code, remove a device (which also changes the code)
+- Optional end-to-end encryption
+- Devices nearby (same public IP) can ask to connect without a code
+
+**Accounts (optional)**
+- *My devices*: a private clipboard on every device logged in, no code needed
+- Saved items with folders, tags and search; files are copied so they stay
+- Password reset by email
+
+**Beyond the page**
+- Installed on Android, the site is in the Share menu (`share_target` in `manifest.json`)
+- Push notifications, which never include the content
+- Browser extension in [`extension/`](extension)
+
+## How access works
+
+Creating or joining a session gives a device a random **token**. Every socket message, upload and download is checked
+against it, and the server stores only its hash. Knowing a session's address is not enough. Removing a device deletes
+its token and replaces the code.
+
+The browser keeps its tokens (and keys of encrypted sessions) in `localStorage`, so a refresh or a visit the next day
+goes straight back in.
 
 ## How end-to-end encryption works
 
-When you toggle **"End-to-end encrypt this session"** before creating a
-session:
+1. The browser makes a random AES-256-GCM key. **It is never sent to the server.**
+2. The QR code and link carry it after the `#`, which browsers never send. The page then removes it from the address bar.
+3. When joining with only the 6-digit code, the person pastes the key, copied from another device.
+4. Text, notes, file names, files, both sides of the diff checker and the WebRTC introductions are all encrypted in the
+   browser. The server refuses unencrypted items in an encrypted session.
 
-1. The browser generates a random AES-256-GCM key with the Web Crypto API.
-   **This key is never sent to the backend.**
-2. The QR code is generated **client-side** and encodes the key as a URL
-   fragment (`#k=...`). Fragments are never included in HTTP requests, so
-   scanning the QR hands the joining device the key without the server ever
-   seeing it.
-3. If you're pairing with the manual 6-digit code instead (no link/fragment
-   to carry the key), the joining device is prompted to paste the key, which
-   you copy from a button on the creating device.
-4. Text/URL clipboard content is encrypted client-side before being emitted
-   over the socket; the server only stores/relays ciphertext + a per-item
-   IV. Files/images are encrypted as raw bytes before upload the same way.
-5. Devices without the key see "🔒 Could not decrypt" instead of content.
-
-This gives real confidentiality against the server operator for the session
-duration. It intentionally does **not** try to protect against a malicious
-client with the key, or against someone who intercepts both the QR code and
-the code (the manual-code flow's key exchange is out-of-band and only as
-secure as how you share it).
+The server still sees who is connected, when things are sent, their size and kind. Encryption doesn't protect against
+someone who has the key, or against a server that serves altered page code.
 
 ## Project layout
 
 ```
-clipboard-cloud/
-├── backend/
-│   └── src/
-│       ├── redis/       # Redis wrapper (in-memory dev fallback), tests
-│       ├── pairing/      # Session creation, 6-digit code, QR, tests
-│       ├── clipboard/    # History storage, pin/delete/search, gateway, tests
-│       ├── files/        # Disk-storage upload/download, ownership checks
-│       ├── auth/         # Register/login, JWT strategy/guard, User schema
-│       └── account/      # Saved snippets (Mongo), guarded by JWT
-│   └── test/              # e2e tests (supertest against the real HTTP app)
-├── frontend/
-│   └── src/
-│       ├── app/            # Landing, /clipboard/[sessionId], /login,
-│       │                   #  /register, /snippets
-│       ├── components/     # QRPairing, PasteBox, FileDrop, ClipboardHistory,
-│       │                   #  DeviceList
-│       ├── context/        # AuthContext
-│       ├── lib/            # REST client, socket client, crypto (E2EE),
-│       │                   #  offlineQueue, auth client, device detection
-│       └── __tests__/      # Component + crypto unit tests
-└── docker-compose.yml       # Redis + MongoDB
+backend/src/
+  pairing/     sessions, codes, tokens, SessionGuard
+  clipboard/   items, the live gateway, nearby devices
+  files/       uploads, downloads, saved copies, cleanup
+  push/ mail/  notifications, password emails
+  auth/ account/
+frontend/src/
+  app/         pages (share/ receives from the phone's Share menu)
+  hooks/       useSession, useOpened (decryption), useTransfers (WebRTC)
+  components/  Composer, Slip (one item), Rail (session side panel), ...
+extension/     Chrome extension; zipped to frontend/public for download
 ```
+
+After changing `extension/`, zip it again:
+`cd extension && rm ../frontend/public/clipboard-cloud-extension.zip && zip -r ../frontend/public/clipboard-cloud-extension.zip .`
 
 ## Running it locally
 
@@ -111,7 +102,7 @@ don't care about accounts, the quickest fix is to comment out `AuthModule`,
 
 ```bash
 cd backend
-cp .env.example .env   # set a real JWT_SECRET before deploying anywhere real
+cp .env.example .env   # set JWT_SECRET
 npm install
 npm run start:dev
 ```
@@ -131,67 +122,30 @@ Runs on `http://localhost:3000`.
 
 ### 4. Try it
 
-Open `http://localhost:3000` in two browser windows. Generate a code on one,
-join with it on the other, and copy/paste between them. Toggle "End-to-end
-encrypt this session" to try E2EE; open "Connected devices" to see/remove
-paired devices; disconnect your network briefly and send an item to see the
-offline queue kick in; register an account and hit "Save" on a history item
-to see it show up under "My saved snippets" later.
+Open `http://localhost:3000` in two browsers, start a session in one and type its code in the other.
+
+## Optional settings
+
+All are listed in `backend/.env.example`. The app runs without these three:
+
+- **Password reset** needs `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` and `MAIL_FROM`. Until then "Forgot your
+  password?" is hidden.
+- **Direct transfers** between strict networks need a TURN server: `TURN_URLS` (e.g. `turn:turn.example.com:3478`) and
+  `TURN_SECRET`, the `static-auth-secret` of coturn with `use-auth-secret`.
+- **Push keys** are made on first start and kept in MongoDB, unless `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` are set.
 
 ## Testing
 
 ```bash
-# Backend — unit tests (no infra needed)
-cd backend && npm test
-
-# Backend — e2e tests (needs Redis + Mongo running)
+cd backend && npm test               # no Redis or MongoDB needed
 docker compose up -d redis mongo
-cd backend && npm run test:e2e
-
-# Frontend — component/unit tests
+cd backend && npm run test:e2e       # HTTP and sockets, end to end
 cd frontend && npm test
 ```
 
-## Production hardening notes
+## Known limits
 
-- **Rate limiting**: global default via `@nestjs/throttler`, with much
-  tighter limits on `/pairing/join` (guessing a 6-digit code), `/pairing/create`,
-  `/auth/register`, `/auth/login`, and `/files/upload`.
-- **File download authorization**: each uploaded file is tied to the
-  `sessionId` that uploaded it (Redis, same TTL as the session); downloads
-  require that `sessionId` OR a valid account JWT (so snippets saved to an
-  account stay retrievable after the original session expires).
-- **Blocked extensions**: obviously executable file types (`.exe`, `.sh`,
-  `.jar`, etc.) are rejected at upload time. This is not a substitute for
-  real malware scanning in a production deployment.
-- **Helmet** security headers are applied; CORS is restricted to the
-  configured frontend origin.
-- **Payload size caps**: clipboard text/links are capped at 500KB at the
-  DTO-validation layer (both REST and the WebSocket gateway, validated
-  manually there since Nest's global `ValidationPipe` doesn't cover
-  `@MessageBody()` automatically).
-- Passwords are hashed with `bcrypt` (12 rounds); JWTs expire after 7 days
-  by default (`JWT_EXPIRES_IN`).
-
-### Still worth doing before a real production deployment
-
-- HTTPS/TLS termination (put this behind a real reverse proxy / load balancer)
-- A real virus/malware scan on uploaded files
-- Structured logging + monitoring/alerting
-- A periodic disk-cleanup job for uploaded files (currently they persist on
-  disk indefinitely — only the Redis *ownership* pointer expires — since
-  saved account snippets rely on the file still existing on disk)
-
-## Known limitations
-
-- **Saved encrypted snippets**: to keep the design honest, "Save to my
-  account" is disabled for E2E-encrypted items — persisting ciphertext to
-  Mongo without also persisting/sharing the key defeats the point, and the
-  key is deliberately never sent to or stored by the server.
-- **True "universal clipboard"** (silent, always-on OS-level clipboard
-  watching) isn't possible from a plain browser for very good security
-  reasons. The "Watch clipboard" toggle polls `navigator.clipboard.readText()`
-  on an interval while the tab is focused and permission has been granted —
-  a reasonable demo approximation, not a native OS integration. A production
-  "universal clipboard" product would pair this web app with a small native
-  helper (menu-bar app, Android accessibility service, etc.).
+- A web page can only read the clipboard while it is in front, so "Send whatever I copy" pauses in the background.
+- Items in encrypted sessions can't be saved to an account, since the server never has the key.
+- The extension blocklist is no malware scan. Files other than pictures, PDF, audio and video always download, so an
+  uploaded page can't run on the server's address.

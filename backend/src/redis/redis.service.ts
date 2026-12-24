@@ -1,168 +1,180 @@
-import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  OnModuleDestroy,
+  OnModuleInit,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import Redis from 'ioredis';
 
+type MemoryEntry = { value: string | Map<string, string>; expiresAt: number | null };
+
 /**
- * Thin wrapper around ioredis that is used for:
- *  - pairing session storage (6-digit code -> sessionId)
- *  - clipboard history (Redis lists, capped by length)
+ * Thin wrapper around ioredis.
  *
- * If Redis is not reachable (e.g. running the demo locally without infra),
- * this service transparently falls back to an in-memory store so the app
- * still works for development/demo purposes. In production, always run a
- * real Redis instance (see docker-compose.yml).
+ * With no Redis at all (a quick local run) data is kept in memory. Once Redis
+ * has been reached, it is the only store: during an outage calls fail with a
+ * clear message, and work again as soon as Redis is back. Switching to memory
+ * midway would silently split and then lose people's data.
  */
 @Injectable()
-export class RedisService implements OnModuleDestroy {
+export class RedisService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(RedisService.name);
-  private client: Redis | null = null;
-  private usingFallback = false;
-
-  // in-memory fallback store
-  private mem = new Map<string, string>();
-  private memLists = new Map<string, string[]>();
+  private client: Redis;
+  private reached = false;
+  private warned = false;
+  private mem = new Map<string, MemoryEntry>();
 
   constructor() {
-    try {
-      this.client = new Redis({
-        host: process.env.REDIS_HOST || '127.0.0.1',
-        port: Number(process.env.REDIS_PORT) || 6379,
-        password: process.env.REDIS_PASSWORD || undefined,
-        lazyConnect: true,
-        retryStrategy: () => null, // don't keep retrying forever
-        maxRetriesPerRequest: 1,
-      });
+    this.client = new Redis({
+      host: process.env.REDIS_HOST || '127.0.0.1',
+      port: Number(process.env.REDIS_PORT) || 6379,
+      password: process.env.REDIS_PASSWORD || undefined,
+      lazyConnect: true,
+      enableOfflineQueue: false,
+      maxRetriesPerRequest: 1,
+      retryStrategy: (times) => Math.min(times * 500, 10_000),
+    });
+    this.client.on('ready', () => {
+      if (this.warned) this.logger.log('Redis is connected again.');
+      this.reached = true;
+      this.warned = false;
+      this.mem.clear();
+    });
+    this.client.on('error', (err) => {
+      if (this.warned) return;
+      this.warned = true;
+      this.logger.warn(
+        this.reached
+          ? `Redis connection lost (${err.message}). Reconnecting.`
+          : `Redis unavailable (${err.message}). Using memory until it can be reached; data is lost on restart.`,
+      );
+    });
+  }
 
-      this.client.on('error', (err) => {
-        if (!this.usingFallback) {
-          this.usingFallback = true;
-          this.logger.warn(
-            `Redis unavailable (${err.message}). Falling back to in-memory store (dev mode only).`,
-          );
-        }
-      });
-
-      this.client.connect().catch(() => {
-        this.usingFallback = true;
-        this.logger.warn(
-          'Could not connect to Redis. Falling back to in-memory store (dev mode only).',
-        );
-      });
-    } catch (e) {
-      this.usingFallback = true;
-    }
+  /** Gives Redis a moment, so the first requests don't land in memory. */
+  async onModuleInit() {
+    const connecting = this.client.connect().catch(() => undefined);
+    await Promise.race([connecting, new Promise((r) => setTimeout(r, 2000).unref())]);
   }
 
   onModuleDestroy() {
-    this.client?.disconnect();
+    this.client.disconnect();
   }
 
-  private get live() {
-    // Checking actual connection status (rather than just "have we seen an
-    // error event yet") avoids a race: ioredis queues commands sent before
-    // the connection settles, and if the connection then fails, those
-    // queued commands reject with "Connection is closed" even though our
-    // error listener hasn't necessarily flipped `usingFallback` yet.
-    return !this.usingFallback && this.client?.status === 'ready';
-  }
-
-  /** Runs a live-Redis operation, but transparently falls back to the
-   * in-memory store (and marks fallback mode) if Redis throws at runtime —
-   * e.g. the connection drops between the `live` check and the command
-   * actually executing. */
-  private async withFallback<T>(
-    liveFn: () => Promise<T>,
-    fallbackFn: () => T | Promise<T>,
-  ): Promise<T> {
-    if (!this.live) return fallbackFn();
-    try {
-      return await liveFn();
-    } catch (err) {
-      if (!this.usingFallback) {
-        this.usingFallback = true;
-        this.logger.warn(
-          `Redis operation failed (${(err as Error).message}). Falling back to in-memory store.`,
-        );
+  private async run<T>(live: (c: Redis) => Promise<T>, memory: () => T): Promise<T> {
+    if (this.client.status === 'ready') {
+      try {
+        return await live(this.client);
+      } catch (err) {
+        this.logger.error(`Redis operation failed: ${(err as Error).message}`);
+        throw new ServiceUnavailableException('Storage is busy. Try again in a moment.');
       }
-      return fallbackFn();
     }
+    if (!this.reached) return memory();
+    throw new ServiceUnavailableException('Storage is reconnecting. Try again in a moment.');
   }
 
-  async set(key: string, value: string): Promise<void> {
-    await this.withFallback(
-      async () => {
-        await this.client.set(key, value);
-      },
+  private entry(key: string): MemoryEntry | undefined {
+    const found = this.mem.get(key);
+    if (found?.expiresAt && found.expiresAt <= Date.now()) {
+      this.mem.delete(key);
+      return undefined;
+    }
+    return found;
+  }
+
+  private memHash(key: string): Map<string, string> {
+    let found = this.entry(key);
+    if (!found) {
+      found = { value: new Map(), expiresAt: null };
+      this.mem.set(key, found);
+    }
+    return found.value as Map<string, string>;
+  }
+
+  /** `ttl` is in seconds. Every key this app writes should have one. */
+  async set(key: string, value: string, ttl?: number): Promise<void> {
+    await this.run<unknown>(
+      (c) => (ttl ? c.set(key, value, 'EX', ttl) : c.set(key, value)),
+      () => this.mem.set(key, { value, expiresAt: ttl ? Date.now() + ttl * 1000 : null }),
+    );
+  }
+
+  /** Sets the key only if it is free. Returns whether it was. */
+  async claim(key: string, value: string, ttl: number): Promise<boolean> {
+    return this.run(
+      async (c) => (await c.set(key, value, 'EX', ttl, 'NX')) === 'OK',
       () => {
-        this.mem.set(key, value);
+        if (this.entry(key)) return false;
+        this.mem.set(key, { value, expiresAt: Date.now() + ttl * 1000 });
+        return true;
       },
     );
   }
 
   async get(key: string): Promise<string | null> {
-    return this.withFallback(
-      () => this.client.get(key),
-      () => this.mem.get(key) ?? null,
+    return this.run((c) => c.get(key), () => (this.entry(key)?.value as string) ?? null);
+  }
+
+  /** Deletes the key; returns whether it existed. */
+  async del(key: string): Promise<boolean> {
+    return this.run(
+      async (c) => (await c.del(key)) === 1,
+      () => Boolean(this.entry(key)) && this.mem.delete(key),
     );
   }
 
-  async del(key: string): Promise<void> {
-    await this.withFallback(
-      async () => {
-        await this.client.del(key);
-      },
+  async expire(key: string, ttl: number): Promise<void> {
+    await this.run<unknown>(
+      (c) => c.expire(key, ttl),
       () => {
-        this.mem.delete(key);
-        this.memLists.delete(key);
+        const found = this.entry(key);
+        if (found) found.expiresAt = Date.now() + ttl * 1000;
       },
     );
   }
 
-  /** Push a JSON item onto the head of a list, trim to maxLength. */
-  async listPushCapped(
-    key: string,
-    item: string,
-    maxLength: number,
-  ): Promise<void> {
-    await this.withFallback(
-      async () => {
-        const pipeline = this.client.pipeline();
-        pipeline.lpush(key, item);
-        pipeline.ltrim(key, 0, maxLength - 1);
-        await pipeline.exec();
-      },
-      () => {
-        const list = this.memLists.get(key) ?? [];
-        list.unshift(item);
-        this.memLists.set(key, list.slice(0, maxLength));
-      },
+  async hset(key: string, field: string, value: string): Promise<void> {
+    await this.run<unknown>((c) => c.hset(key, field, value), () => this.memHash(key).set(field, value));
+  }
+
+  async hget(key: string, field: string): Promise<string | null> {
+    return this.run((c) => c.hget(key, field), () => this.memHash(key).get(field) ?? null);
+  }
+
+  async hall(key: string): Promise<Record<string, string>> {
+    return this.run((c) => c.hgetall(key), () => Object.fromEntries(this.memHash(key)));
+  }
+
+  /** Removes fields; returns how many were there. */
+  async hdel(key: string, ...fields: string[]): Promise<number> {
+    if (!fields.length) return 0;
+    return this.run(
+      (c) => c.hdel(key, ...fields),
+      () => fields.filter((f) => this.memHash(key).delete(f)).length,
     );
   }
 
-  async listAll(key: string): Promise<string[]> {
-    return this.withFallback(
-      () => this.client.lrange(key, 0, -1),
-      () => this.memLists.get(key) ?? [],
-    );
+  /** Only for bringing over data written by older versions. */
+  async legacyKeys(prefix: string): Promise<string[]> {
+    return this.run(async (c) => {
+      const keys: string[] = [];
+      let cursor = '0';
+      do {
+        const [next, page] = await c.scan(cursor, 'MATCH', `${prefix}*`, 'COUNT', 500);
+        cursor = next;
+        keys.push(...page);
+      } while (cursor !== '0');
+      return keys;
+    }, () => []);
   }
 
-  async listReplace(key: string, items: string[]) {
-    await this.withFallback(
-      async () => {
-        const pipeline = this.client.pipeline();
-        pipeline.del(key);
-        if (items.length) pipeline.rpush(key, ...items);
-        await pipeline.exec();
-      },
-      () => {
-        this.memLists.set(key, items);
-      },
-    );
+  async legacyString(key: string): Promise<string | null> {
+    return this.run(async (c) => ((await c.type(key)) === 'string' ? c.get(key) : null), () => null);
   }
 
-  async exists(key: string): Promise<boolean> {
-    return this.withFallback(
-      async () => (await this.client.exists(key)) === 1,
-      () => this.mem.has(key) || this.memLists.has(key),
-    );
+  async legacyList(key: string): Promise<string[]> {
+    return this.run(async (c) => ((await c.type(key)) === 'list' ? c.lrange(key, 0, -1) : []), () => []);
   }
 }
