@@ -7,10 +7,17 @@ self.addEventListener('install', (event) => {
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) => Promise.all(keys.filter((key) => key !== CACHE_NAME && key !== SHARED).map((key) => caches.delete(key))))
-  );
-  self.clients.claim();
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter((key) => key !== CACHE_NAME && key !== SHARED).map((key) => caches.delete(key)));
+    await self.clients.claim();
+    // The first version showed stored pages before new ones, so its open tabs
+    // still run the old site. Load them again, once.
+    if (keys.includes('clipboard-cloud-v1')) {
+      const open = await self.clients.matchAll({ type: 'window' });
+      await Promise.all(open.map((client) => client.navigate(client.url).catch(() => undefined)));
+    }
+  })());
 });
 
 /** Another app shared something: keep it for the page that asks where to send it. */
